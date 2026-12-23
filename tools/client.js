@@ -24,9 +24,10 @@ window.__ModuleLoader__.load({
 .dl-title { font-size: 18px; font-weight: 650; margin: 0 0 4px; }
 .dl-sub { opacity: .62; margin-bottom: 14px; }
 .dl-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
-.dl-input { flex: 1 1 260px; min-width: 180px; padding: 7px 10px; border: 1px solid rgba(128,128,128,.38); border-radius: 7px; background: transparent; color: inherit; font: inherit; outline: none; }
+.dl-input { flex: 1 1 480px; min-width: 220px; padding: 7px 10px; border: 1px solid rgba(128,128,128,.38); border-radius: 7px; background: transparent; color: inherit; font: inherit; outline: none; }
 .dl-input:focus { border-color: #4f8cff; }
 .dl-select, .dl-btn { padding: 7px 10px; border: 1px solid rgba(128,128,128,.38); border-radius: 7px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.dl-scope { flex: 0 1 220px; width: 220px; max-width: 220px; min-width: 0; box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dl-btn:hover { border-color: #4f8cff; }
 .dl-btn.primary { background: #2f6fde; border-color: #2f6fde; color: #fff; }
 .dl-btn:disabled { opacity: .5; cursor: default; }
@@ -72,6 +73,18 @@ window.__ModuleLoader__.load({
 
     const FIELD_LABEL = { user: '用户', injections: '注入/其他输入', assistant: 'Agent 回复', tools: '工具', files: '文件', title: '标题' };
     const TRIGGER_LABEL = { user: '用户', plugin: '插件', schedule: '定时', agent: 'Agent', subagent: '子代理', other: '其他', unknown: '未知' };
+
+    function shortSid(sid) {
+      const s = String(sid || '');
+      return s.startsWith('session-') ? s.slice(8, 16) : s.slice(0, 8);
+    }
+
+    function sessionOptionLabel(s) {
+      const t = String((s && s.title) || '').replace(/\s+/g, ' ').trim();
+      const cut = t.length > 32 ? t.slice(0, 32) + '…' : t;
+      const code = shortSid(s && s.sid);
+      return (code ? '[' + code + '] ' : '') + (cut || '（无标题）') + '（' + (s && s.turns != null ? s.turns : '?') + ' 轮）';
+    }
 
     function safeJson(res) {
       return res.text().then((t) => { try { return JSON.parse(t); } catch { return { ok: false, reason: 'bad-response', detail: t.slice(0, 200) }; } });
@@ -124,6 +137,8 @@ window.__ModuleLoader__.load({
         const [query, setQuery] = useState('');
         const [days, setDays] = useState('');
         const [order, setOrder] = useState('recent');
+        const [sessions, setSessions] = useState([]);
+        const [scope, setScope] = useState('');
         const [rows, setRows] = useState([]);
         const [total, setTotal] = useState(null);
         const [cursor, setCursor] = useState(null);
@@ -141,6 +156,7 @@ window.__ModuleLoader__.load({
             if (query.trim()) params.set('query', query.trim());
             if (days) params.set('days', days);
             if (order) params.set('order', order);
+            if (scope) params.set('sid', scope);
             if (cursorArg) params.set('cursor', cursorArg);
             params.set('limit', '20');
             const res = await fetch(API + 'search?' + params.toString(), { headers: { accept: 'application/json' } });
@@ -152,7 +168,7 @@ window.__ModuleLoader__.load({
             setCursor(data.nextCursor || null);
           } catch (e) { setError(String(e && e.message ? e.message : e)); }
           finally { setSearching(false); }
-        }, [query, days, order]);
+        }, [query, days, order, scope]);
 
         const openTurn = useCallback(async (code, opts) => {
           setSelected(code); setTurn(null); setError('');
@@ -167,24 +183,44 @@ window.__ModuleLoader__.load({
           } catch (e) { setError(String(e && e.message ? e.message : e)); }
         }, []);
 
-        useEffect(() => { loadSearch(null); /* initial */ }, []); // eslint-disable-line react-hooks/exhaustive-deps
+        useEffect(() => {
+          let alive = true;
+          (async () => {
+            try {
+              const res = await fetch(API + 'sessions', { headers: { accept: 'application/json' } });
+              const data = await safeJson(res);
+              if (alive && data && data.ok && Array.isArray(data.sessions)) setSessions(data.sessions);
+            } catch { /* selector stays at 全部对话 */ }
+          })();
+          return () => { alive = false; };
+        }, []);
+
+        useEffect(() => { loadSearch(null); }, [scope]); // initial + reload when the conversation scope changes
 
         const submit = (ev) => { if (ev) ev.preventDefault(); loadSearch(null); };
         const changeDays = (v) => { setDays(v); };
+        const scopeSession = scope ? sessions.find((s) => s.sid === scope) : null;
+        const scopeTitle = scopeSession ? (String(scopeSession.title || '').replace(/\s+/g, ' ').trim().slice(0, 32) || shortSid(scope)) : '';
+        const scopeLabel = scope ? ' · 仅对话：' + (scopeTitle || shortSid(scope)) : '';
+        const scopeSummary = scopeSession ? sessionOptionLabel(scopeSession) : scope ? shortSid(scope) : (sessions.length ? `全部对话（${sessions.length}）` : '全部对话');
 
         return h('div', { className: 'dl-wrap' },
           h('div', { className: 'dl-title' }, t('panel.title') || '会话证据／查账'),
-          h('div', { className: 'dl-sub' }, '按内容或时间找回归一化的一整轮证据；点开看用户 / 注入 / Agent 回复 / 工具 / 文件。只读，不改账本。'),
+          h('div', { className: 'dl-sub' }, '按内容或时间找回归一化的一整轮证据；可选全部对话，或指定某一个对话。点开看用户 / 注入 / Agent 回复 / 工具 / 文件。只读，不改账本。'),
           h('form', { className: 'dl-bar', onSubmit: submit },
             h('input', { className: 'dl-input', value: query, onChange: (e) => setQuery(e.target.value), placeholder: '检索对话内容：例如 第一人称、待处理问题清单、某个文件名或报错…', 'aria-label': '检索内容' }),
+            h('select', { className: 'dl-select dl-scope', value: scope, onChange: (e) => setScope(e.target.value), title: '对话范围：' + scopeSummary, 'aria-label': '对话范围' },
+              h('option', { value: '' }, sessions.length ? `全部对话（${sessions.length}）` : '全部对话'),
+              sessions.length ? h('optgroup', { label: '指定对话' },
+                sessions.map((s) => h('option', { key: s.sid, value: s.sid }, sessionOptionLabel(s)))) : null),
             h('select', { className: 'dl-select', value: days, onChange: (e) => changeDays(e.target.value), title: '按轮次发生时间' },
               h('option', { value: '' }, '全部时间'), h('option', { value: '3' }, '近 3 天'), h('option', { value: '7' }, '近 7 天'), h('option', { value: '30' }, '近 30 天')),
             h('select', { className: 'dl-select', value: order, onChange: (e) => setOrder(e.target.value), title: '排序' }, h('option', { value: 'recent' }, '最近优先'), h('option', { value: 'relevance' }, '相关度')),
             h('button', { className: 'dl-btn primary', type: 'submit', disabled: searching }, searching ? '检索中…' : '检索')),
-          h('div', { className: 'dl-meta' }, total == null ? '' : `共 ${total} 条` + (rows.length ? `，已显示 ${rows.length}` : ''), error ? h('span', { className: 'dl-err' }, ' · ' + error) : null),
+          h('div', { className: 'dl-meta' }, total == null ? '' : `共 ${total} 条` + (rows.length ? `，已显示 ${rows.length}` : '') + scopeLabel, error ? h('span', { className: 'dl-err' }, ' · ' + error) : null),
           h('div', { className: 'dl-layout' },
             h('div', { className: 'dl-col' },
-              rows.length === 0 && total === 0 ? h('div', { className: 'dl-empty' }, '没有命中。换一个关键词，或把时间范围改成“全部时间”。') : null,
+              rows.length === 0 && total === 0 ? h('div', { className: 'dl-empty' }, '没有命中。换一个关键词，或把时间范围改成“全部时间”、对话范围改成“全部对话”。') : null,
               rows.map((r) => h('div', { key: r.code, className: 'dl-card' + (r.code === selected ? ' active' : ''), onClick: () => { setFull(false); setIncludeReasoning(false); openTurn(r.code, { full: false, includeReasoning: false }); } },
                 h('div', { className: 'dl-cardhead' }, h('span', { className: 'dl-time' }, r.ts || ''), h('span', { className: 'dl-trigger' }, TRIGGER_LABEL[r.trigger] || r.trigger || '未知'), r.toolsUsed && r.toolsUsed.length ? h('span', { className: 'dl-note' }, r.toolsUsed.slice(0, 4).map((x) => x.name + '×' + x.count).join(' ')) : null),
                 h('div', { className: 'dl-ctitle' }, r.title || '（无标题）'),

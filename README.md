@@ -12,7 +12,7 @@
 - 轮次触发来源、时间、错误、citation。
 
 > 只保存 + 检索 + 可引用。**不调模型、不做摘要、不注入上下文、不写记忆库、不做抗篡改。**  
-> 版本 2.0.0 · 当前验证环境 DSH 0.3.0-rc.4 / Node 24.22.3（Electron）/ Windows。
+> 版本 2.1.1 · 当前验证环境 DSH 0.3.0-rc.4 / 0.3.0-rc.5 · Node 24.21.0 · Windows。
 
 ## 安装
 
@@ -69,11 +69,11 @@ dsh plugin add "<本目录>"
 
 ## 极简面板
 
-左栏「会话证据／查账」→ 检索框 / 时间快捷（近 3 天 / 近 7 天 / 近 30 天 / 全部）/ 最近优先或相关度 → 结果列表 → 证据详情：
+左栏「会话证据／查账」→ 检索框 / **对话范围**（全部对话，或指定某个对话：短 id + 首轮标题 + 轮数；下拉限宽 220px，完整标签见悬停提示与结果计数行）/ 时间快捷（近 3 天 / 近 7 天 / 近 30 天 / 全部）/ 最近优先或相关度 → 结果列表 → 证据详情：
 用户、提示词注入（可折叠分组）、Agent 回复、工具调用（参数 + 结果）、文件动作、错误；可复制引用、导出原文 Markdown、查看完整证据 / reasoning。
 面板 API 仍为只读、回环 Host + 同源守卫；环境变量 `DSH_DIALOG_LEDGER_PANEL_TOKEN` 可设为外部门令牌。
 
-API 路由（5 条）：`/dialog-ledger/api/ping|search|turn|health|export`。
+API 路由（6 条）：`/dialog-ledger/api/ping|sessions|search|turn|health|export`。其中 `sessions` 只读返回会话清单（`sid / title / turns / firstTs / lastTs`，按最近活跃排序），供「对话范围」下拉使用；`search` 本来就支持 `sid=` 过滤。
 
 ## 数据与格式
 
@@ -160,10 +160,11 @@ node tools/migrate-v1.mjs --src "<root>-v1-backup" --dst "<root>-v2"
 ## 测试与压测
 
 ```powershell
-npm test             # node --test test/*.test.mjs（10 项：证据/索引/ingest/迁移/工具）
+npm test             # node --test test/*.test.mjs（12 项：证据/索引/ingest/迁移/工具/面板）
 ```
 
-- 当前 10/10 通过；无时间依赖断言（不写死 2026-11/12 日期）。
+- 当前 12/12 通过；无时间依赖断言（不写死 2026-11/12 日期）。
+- 2.1.0 新增 `test/panel.test.mjs`（2 项）：`listSessions` 的标题/轮数/时间范围/排序，以及 `sessions` 路由 + `search?sid=` 范围过滤（经真实 `createPanelResource` 请求走一遍）。
 - 压测（本机，Electron Node 24.22.3）：weave 素材（2026-11-21，65 MB zstd → 201.5 MB JSONL，67,597 事件，2,071 个 turn/start）在 **73 秒**内完成首灌：**2,070 个闭合轮**全部入账（最后 1 个未闭合轮不入账），**0 errors / 0 warnings**，`maxRSS ~236 MB`，索引 2,070 行。索引重建后 root 合计约 **75 MB**（证据 26.9 MB + 索引 46.4 MB + ledger 约 1.7 MB），原素材 201.5 MB JSONL / 64.9 MB zstd。查询 `微信` 218 条、`memory` 487 条、`待处理问题清单` 0 条（正确——素材里没有该词）；这是裁剪索引正文后的命中数（不裁剪时为 401 / 588 / 0）。二次扫描按 size+mtime 跳过。
 - 说明：压测样本包含高度私密的真实对话，仅本机用于验证，不在仓库/测试中收录；测试仅使用合成夹具。
 
@@ -175,5 +176,5 @@ npm test             # node --test test/*.test.mjs（10 项：证据/索引/inge
 - 不做日/周总结、不调模型、不做语义/向量检索；周账、封板、收据、目录、体检、报告、读日志、对账 gate 已删除。细节/统计按需看 `ledger_health`。
 - 仍依赖 DSH 的 zstd 帧与 session.v4 格式；格式变化时 `readTurnsFrom` 会 fail-closed 并在 `.state.json` 的 `lastStat.errors` / tick 日志报告；当前已验证 0.3.0-rc.4。
 - 默认全量扫描会话文件（按 size+mtime 缓存 skip）。大文件增长后每次变更会重扫该文件；压测的 65 MB 单次约 73 s（其中包含为新增 2,070 轮生成证据 + 索引 + 写入）。这是目前“简单可靠”的取舍；后续可加断点续扫。
-- v1.0.0（2026-11-22）是历史初版，仅留作追溯：其 tag 指向初版提交，不含当日晚些时候的客户端注册 id 修复（`9379f86`）与 MANIFEST 重算（`18ce774`）。安装与升级请使用本版本 2.0.0。
+- v1.0.0（2026-11-22）是历史初版，仅留作追溯：其 tag 指向初版提交，不含当日晚些时候的客户端注册 id 修复（`9379f86`）与 MANIFEST 重算（`18ce774`）。安装与升级请使用本版本 2.1.1。
 - 仅本地单用户；锁为同 root 单写者；无云同步/多端合并/加密功能。

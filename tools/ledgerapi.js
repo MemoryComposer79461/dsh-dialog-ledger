@@ -198,6 +198,38 @@ export function summarize(root, env = {}) {
   };
 }
 
+/**
+ * Lightweight session directory for the panel's conversation scope selector.
+ * Derived read-only from ledger rows; newest activity first.
+ * `title` is the title of the earliest turn of the session (fallback: first
+ * non-empty title seen).
+ */
+export function listSessions(root) {
+  const a = allRecords(root);
+  if (!a.ok) return a;
+  const bySid = new Map();
+  for (const r of a.records) {
+    const sid = String(r.sid || '');
+    if (!sid) continue;
+    const ts = String(r.ts || '');
+    let s = bySid.get(sid);
+    if (!s) {
+      s = { sid, title: String(r.title || ''), turns: 0, firstTs: ts, lastTs: ts };
+      bySid.set(sid, s);
+    }
+    s.turns += 1;
+    if (ts && (!s.firstTs || ts < s.firstTs)) {
+      s.firstTs = ts;
+      if (r.title) s.title = String(r.title);
+    }
+    if (ts && (!s.lastTs || ts > s.lastTs)) s.lastTs = ts;
+    if (!s.title && r.title) s.title = String(r.title);
+  }
+  const sessions = [...bySid.values()].sort((x, y) =>
+    String(y.lastTs).localeCompare(String(x.lastTs)) || String(x.sid).localeCompare(String(y.sid)));
+  return { ok: true, total: sessions.length, sessions };
+}
+
 /** Read the raw events for a code (for the panel original/export route). */
 export function getEvidenceEvents(root, code) {
   const a = allRecords(root);

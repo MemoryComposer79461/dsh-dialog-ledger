@@ -1,6 +1,6 @@
 {
   "name": "dsh-dialog-ledger",
-  "version": "2.0.0",
+  "version": "2.1.1",
   "type": "module",
   "description": "DSH 插件：个人会话查账 / 证据检索层 —— 按内容与时间找回归一化的整轮证据（用户、提示词注入、Agent 回复、工具调用、文件动作），带可引用 code；精简、离线、只读、不调模型。",
   "main": "./index.js",

@@ -5,12 +5,12 @@
  */
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { searchLedger, getTurn, summarize, getEvidenceEvents } from './ledgerapi.js';
+import { searchLedger, getTurn, summarize, getEvidenceEvents, listSessions } from './ledgerapi.js';
 import { buildEvidence, renderEvidenceMarkdown } from '../lib/evidence.js';
 
 export const API_VERSION = 2;
 export const API_PREFIX = '/dialog-ledger/api/';
-export const API_ROUTES = ['ping', 'search', 'turn', 'health', 'export'];
+export const API_ROUTES = ['ping', 'sessions', 'search', 'turn', 'health', 'export'];
 export const PANEL_TOKEN_ENV = 'DSH_DIALOG_LEDGER_PANEL_TOKEN';
 export const PANEL_TOKEN_HEADER = 'x-dialog-ledger-token';
 
@@ -77,6 +77,7 @@ export function runPanelRoute(env, route, query = {}) {
   const root = e.getRoot();
   if (route === 'ping') return { status: 200, json: { ok: true, at: new Date().toISOString(), version: e.version, api: API_VERSION } };
   if (route === 'health') return { status: 200, json: summarize(root, {}) };
+  if (route === 'sessions') return { status: 200, json: listSessions(root) };
   if (route === 'search') {
     const q = {
       query: query.query ?? query.keyword,
