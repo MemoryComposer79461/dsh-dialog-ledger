@@ -1,253 +1,210 @@
 /**
- * @file ledgerapi.js
- * @role **只读查询层**（V0.6 外层）：把台账读成"可查询的账"，不写任何一个字节。
- *
- * @why V0.6 的定位是"账本从事后可查变成过程中可用"。这个模块是三个 Agent 工具
- *      （search / turn / context）与左栏面板的**共同底座**。
- *      它只依赖已有的 `ledger.readAll` 与路径助手，**不碰内核**（ledger/frames/... 均未修改）。
- *
- * @why 只读是硬约束：UI 与工具都不许写账。本模块不 import 任何写函数（appendTurn/writeState 等），
- *      也不提供任何写接口 —— 从模块边界上杜绝"面板顺手改账"。
- *
- * @depends node:fs、node:path、./ledger.js、./encoder.js、./weekly.js、./original.js
+ * v2 read-only query layer.  Tools and the panel both go through this module.
+ * No ledger/evidence writes happen here; the search index is derived data and
+ * may be created/rebuilt lazily.
  */
-import fs from 'node:fs';
-import path from 'node:path';
 import { readAll } from '../lib/ledger.js';
-import { parseCode } from '../lib/encoder.js';
-import { monthOfCode } from '../lib/weekly.js';
-import { originalRelPath } from '../lib/original.js';
+import { readIngestState } from '../lib/v2ingest.js';
+import { buildEvidence, readEventsForRow, readEventsFile } from '../lib/evidence.js';
+import { ensureIndex, searchIndex, openIndex, ensureSchema, indexTurnCount } from '../lib/searchindex.js';
 
-const DEFAULT_LIMIT = 50;
-const MAX_LIMIT = 200;
+const DEFAULT_LIMIT = 20;
+const MAX_LIMIT = 100;
 
-/**
- * 原文片段**硬上限**（V1.0 / 准入审计 P1-08）：65536 字节。
- *
- * @why 审计实测一次 `ledger_turn{excerptBytes: 超大值}` 返回了 307,205 字符全文（307,659 B），
- *      与"不整篇塞上下文"的设计主张相反，也是提示注入/上下文放大/敏感全文外流的入口。
- *      这里给硬上限：超限**截断**并在结果里标 `excerptCapped:true`，调用方无法绕过。
- * @why 默认仍是 800（与工具 schema 描述一致）；上限与面板 `/turn` 的 `LIMITS.excerptBytes.hi`
- *      取同一个数（65536），避免"Agent 面与面板面两套口径"。
- */
-export const EXCERPT_MAX_BYTES = 65536;
-const DEFAULT_EXCERPT_BYTES = 800;
-
-/** 一行台账 → 查询结果（窄视图：只给"人/模型都够用"的字段，不整行倒出）。 */
-function toRow(r) {
+function shortRow(r) {
   return {
-    code: String(r.code || ''),
-    ts: String(r.ts || ''),
-    sid: String(r.sid || ''),
-    turn: Number.isInteger(r.turn) ? r.turn : null,
-    status: String(r.status || ''),
-    turnState: r.turnState === 'closed' ? 'closed' : (r.status === 'partial' ? 'partial' : ''),
-    doc: String(r.doc || ''),
-    // 历史行没有绑定证据 → 原样标出来，别让调用方误以为"有 doc 就绑定了"
-    bound: !!(r.docFileSha256 && r.attachment),
+    code: String(r.code || ''), ts: String(r.ts || ''), sid: String(r.sid || ''),
+    turn: Number.isInteger(r.turn) ? r.turn : null, seq: Number.isInteger(r.seq) ? r.seq : null,
+    status: String(r.status || ''), trigger: String(r.trigger || ''), title: String(r.title || ''),
   };
 }
 
-/**
- * 在账本里查行。
- * @param {string} root 数据总库
- * @param {{sid?:string, month?:string, keyword?:string, limit?:number,
- *          offsetMinutes?:number, includeLegacy?:boolean}} [q]
- * @returns {{ok:true, rows:Array, total:number, scanned:number, truncated:boolean,
- *            readErrors:number, badLines:number}
- *          |{ok:false, reason:string, readErrors?:number}}
- */
-export function searchLedger(root, q = {}) {
-  const offsetMinutes = Number.isFinite(q.offsetMinutes) ? q.offsetMinutes : 480;
-  const limit = Math.min(MAX_LIMIT, Math.max(1, Number.isInteger(q.limit) ? q.limit : DEFAULT_LIMIT));
-  const all = readAll(root, { repairTornTail: false }); // ★ 只读路径：绝不触发自愈（RC-10）
+function allRecords(root) {
+  const all = readAll(root, { repairTornTail: false });
   if (!all || all.ok !== true) {
-    return { ok: false, reason: 'ledger-unreadable', readErrors: (all && all.readErrors || []).length };
+    return { ok: false, reason: 'ledger-unreadable', readErrors: all && all.readErrors ? all.readErrors.length : 0 };
   }
-  const sid = typeof q.sid === 'string' && q.sid ? q.sid : '';
-  const month = typeof q.month === 'string' && /^\d{4}-\d{2}$/.test(q.month) ? q.month : '';
-  const kw = typeof q.keyword === 'string' ? q.keyword.trim() : '';
+  return { ok: true, records: all.records, badLines: Number(all.badLines) || 0, readErrors: (all.readErrors || []).length };
+}
 
-  const out = [];
-  for (const r of all.records) {
-    const row = toRow(r);
-    if (!row.code) continue;
-    if (sid && row.sid !== sid) continue;
-    if (month) {
-      const mm = monthOfCode(row.code, Date.parse(row.ts) || 0, offsetMinutes);
-      if (!mm || `${mm.year}-${String(mm.month).padStart(2, '0')}` !== month) continue;
-    }
-    if (kw) {
-      const hay = `${row.code} ${row.sid} ${row.ts} ${row.doc}`;
-      if (!hay.includes(kw)) continue;
-    }
-    out.push(row);
+function capText(s, max) {
+  const t = String(s ?? '');
+  if (t.length <= max) return { text: t, truncated: false, chars: t.length };
+  return { text: t.slice(0, max), truncated: true, chars: t.length };
+}
+
+/**
+ * Trim a full evidence bundle for tool output; full=false keeps it usable in
+ * an agent's context while still exposing every section. full=true returns all.
+ */
+export function viewEvidence(ev, opts = {}) {
+  const includeReasoning = opts.includeReasoning === true;
+  const full = opts.full === true;
+  const maxText = 6000; const maxArg = 1200; const maxResult = 1200; const maxTools = 15; const maxFiles = 120;
+  const capArr = (arr, fn) => (Array.isArray(arr) ? arr.map(fn) : []);
+  const out = {
+    schema: ev.schema,
+    meta: ev.meta,
+    counts: ev.counts,
+  };
+  out.user = capArr(ev.user, (u) => {
+    if (full) return { ...u };
+    const t = capText(u.text, maxText);
+    return { ...u, text: t.text, truncated: t.truncated, chars: t.chars };
+  });
+  out.injections = capArr(ev.injections, (g) => {
+    if (full) return { ...g };
+    const t = capText(g.text, maxText);
+    return { ...g, text: t.text, truncated: t.truncated, chars: g.chars };
+  });
+  out.assistant = capArr(ev.assistant, (a) => {
+    if (full) return { ...a };
+    const t = capText(a.text, maxText);
+    return { ...a, text: t.text, truncated: t.truncated, chars: t.chars };
+  });
+  if (includeReasoning) {
+    out.reasoning = capArr(ev.reasoning, (r) => {
+      if (full) return { ...r };
+      const t = capText(r.text, maxText);
+      return { ...r, text: t.text, truncated: t.truncated, chars: t.chars };
+    });
   }
-  // 时间序（同一时刻用 code 兜底，保证稳定）
-  out.sort((a, b) => (a.ts === b.ts ? (a.code < b.code ? -1 : 1) : (a.ts < b.ts ? -1 : 1)));
+  const tools = Array.isArray(ev.tools) ? ev.tools : [];
+  const picked = full ? tools : tools.slice(0, maxTools);
+  out.tools = picked.map((t) => {
+    const a = full ? { text: t.arguments, truncated: false, chars: String(t.arguments || '').length } : capText(t.arguments, maxArg);
+    let result = null;
+    if (t.result) {
+      if (full) result = { ...t.result };
+      else {
+        const rt = capText(t.result.text, maxResult);
+        result = { ...t.result, text: rt.text, truncated: rt.truncated, chars: rt.chars };
+      }
+    }
+    return { ...t, arguments: a.text, argumentsTruncated: a.truncated, argumentsChars: a.chars, result };
+  });
+  if (!full && tools.length > maxTools) {
+    out.toolsOmitted = tools.length - maxTools;
+    out.toolsOmittedHint = '只显示前 ' + maxTools + ' 个工具调用；传 full:true 看全部。';
+  }
+  out.files = capArr(ev.files, (f) => ({ ...f })).slice(0, full ? undefined : maxFiles);
+  if (!full && ev.files && ev.files.length > maxFiles) out.filesOmitted = ev.files.length - maxFiles;
+  out.errors = capArr(ev.errors, (e) => ({ ...e }));
+  out.delivered = capArr(ev.delivered, (d) => ({ ...d }));
+  out.truncated = !full && (
+    (ev.user || []).some((u) => String(u.text || '').length > maxText) ||
+    (ev.injections || []).some((g) => String(g.text || '').length > maxText) ||
+    (ev.assistant || []).some((a) => String(a.text || '').length > maxText) ||
+    tools.some((t) => String(t.arguments || '').length > maxArg || (t.result && String(t.result.text || '').length > maxResult)) ||
+    tools.length > maxTools || (ev.files || []).length > maxFiles
+  );
+  return out;
+}
+
+/** searchLedger over the derived FTS index. Accepts old `keyword` as an alias for `query`. */
+export function searchLedger(root, q = {}) {
+  const a = allRecords(root);
+  if (!a.ok) return a;
+  const ensured = ensureIndex(root, a.records);
+  if (!ensured || ensured.ok === false) return { ok: false, reason: 'index-unavailable', detail: ensured && ensured.error };
+  const res = searchIndex(root, {
+    query: q.query ?? q.keyword, from: q.from, to: q.to, days: q.days, month: q.month,
+    sid: q.sid, order: q.order, limit: q.limit, cursor: q.cursor,
+    nowMs: q.nowMs, offsetMinutes: Number.isFinite(q.offsetMinutes) ? q.offsetMinutes : 480,
+  });
+  if (res && res.ok) {
+    res.ledgerOk = true;
+    res.badLines = a.badLines;
+    res.readErrors = a.readErrors;
+  }
+  return res;
+}
+
+function neighborSummary(r) {
   return {
-    ok: true,
-    rows: out.slice(0, limit),
-    total: out.length,
-    scanned: all.records.length,
-    truncated: out.length > limit,
-    readErrors: (all.readErrors || []).length,
-    badLines: Number(all.badLines) || 0,
+    code: r.code, ts: r.ts, turn: r.turn, status: r.status, trigger: r.trigger,
+    title: String(r.title || '').slice(0, 80),
   };
 }
 
 /**
- * 把「台账行里声明的相对路径」安全地落到 `root` 之内 —— **穿越防护**。
- *
- * @why 为什么需要它（2026-11-11 外部审计预备探针查出来的真问题）：
- *   台账行的 `doc` 字段是**数据**，不是可信代码。若某行写成 `..\secret.txt`，
- *   `path.join(root, doc)` 会直接跳出数据总库，`ledger_turn` 就会把库外文件的开头
- *   当成"原文片段"返回给模型。工具面只能读账，不能读库外——这不是洁癖，是边界。
- *
- * @why 二次校验 realpath：光比字符串挡不住符号链接/目录联接（root 里放个 link 指向外面）。
- *
- * @param {string} root 数据总库根
- * @param {string} rel 行里声明的相对路径
- * @returns {{abs:string, reason:string}} `reason=''` 表示可读；否则
- *   `'empty'|'outside-root'|'missing'|'not-a-file'|'symlink-escape'|'unreadable'`
- */
-export function containedPath(root, rel) {
-  const r = typeof rel === 'string' ? rel.trim() : '';
-  if (!r) return { abs: '', reason: 'empty' };
-  const p = path.join(root, r);
-  const relToRoot = path.relative(root, p);
-  if (relToRoot === '' || relToRoot.startsWith('..') || path.isAbsolute(relToRoot)) {
-    return { abs: '', reason: 'outside-root' };
-  }
-  let st = null;
-  try { st = fs.statSync(p); } catch { return { abs: '', reason: 'missing' }; }
-  if (!st.isFile()) return { abs: '', reason: 'not-a-file' };
-  try {
-    const realRoot = fs.realpathSync(root);
-    const real = fs.realpathSync(p);
-    const r2 = path.relative(realRoot, real);
-    if (r2 === '' || r2.startsWith('..') || path.isAbsolute(r2)) {
-      return { abs: '', reason: 'symlink-escape' };
-    }
-  } catch { return { abs: '', reason: 'unreadable' }; }
-  return { abs: p, reason: '' };
-}
-
-/**
- * 按编码取一轮：台账行 + 原文文件位置 + 正文开头（不整篇塞给调用方）。
- * @param {string} root
- * @param {string} code
- * @param {{excerptBytes?:number, offsetMinutes?:number}} [opts]
- * @why V1.0 / 审计 P1-08：`excerptBytes` 有**硬上限** `EXCERPT_MAX_BYTES`（65536），
- *      超出即截断并标 `excerptCapped`；`excerptTruncated` 仍表示"原文比这次给的片段更长"。
+ * Whole-turn evidence view.
+ * opts: {includeReasoning?:boolean, full?:boolean, neighbors?:number, nowMs?:number}
  */
 export function getTurn(root, code, opts = {}) {
   const c = String(code || '').trim();
   if (!c) return { ok: false, reason: 'code-required' };
-  const parsed = parseCode(c);
-  if (!parsed) return { ok: false, reason: 'code-unparsable' };
-  const offsetMinutes = Number.isFinite(opts.offsetMinutes) ? opts.offsetMinutes : 480;
-  const requested = Number.isInteger(opts.excerptBytes) ? Math.max(0, opts.excerptBytes) : DEFAULT_EXCERPT_BYTES;
-  const excerptCapped = requested > EXCERPT_MAX_BYTES;
-  const excerptBytes = Math.min(requested, EXCERPT_MAX_BYTES);
-
-  const all = readAll(root, { repairTornTail: false });
-  if (!all || all.ok !== true) return { ok: false, reason: 'ledger-unreadable' };
-  const hit = all.records.find((r) => String(r.code) === c);
-  if (!hit) return { ok: false, reason: 'not-found', code: c };
-
-  const row = toRow(hit);
-  const mm = monthOfCode(c, Date.parse(row.ts) || 0, offsetMinutes);
-  const relCandidates = [];
-  if (row.doc) relCandidates.push(row.doc);
-  if (mm) relCandidates.push(originalRelPath(mm.year, mm.month, c));
-
-  let abs = '';
-  let bytes = 0;
-  const rejected = [];
-  for (const rel of relCandidates) {
-    // ★ V0.9：行里的 doc 是数据，必须先过穿越防护再碰文件系统（见 containedPath）。
-    const hitPath = containedPath(root, rel);
-    if (hitPath.reason) {
-      // 'missing' 是常态（历史行可能没有原文），单独记也无害；越界必须显式留痕。
-      if (hitPath.reason !== 'missing') rejected.push({ path: rel, reason: hitPath.reason });
-      continue;
-    }
-    abs = hitPath.abs;
-    try { bytes = fs.statSync(abs).size; } catch { abs = ''; bytes = 0; continue; }
-    break;
+  const a = allRecords(root);
+  if (!a.ok) return a;
+  const row = a.records.find((r) => String(r.code) === c);
+  if (!row) return { ok: false, reason: 'not-found', code: c };
+  let events;
+  try {
+    const read = readEventsForRow(root, row);
+    if (!read.ok) return { ok: false, reason: 'evidence-missing', code: c, row: shortRow(row), tried: read.tried };
+    events = read.events;
+  } catch (e) {
+    return { ok: false, reason: 'evidence-unreadable', code: c, detail: e && e.message ? e.message : String(e) };
   }
-  let excerpt = '';
-  if (abs && excerptBytes > 0) {
-    try {
-      const fd = fs.openSync(abs, 'r');
-      try {
-        const buf = Buffer.alloc(Math.min(excerptBytes, bytes));
-        const n = fs.readSync(fd, buf, 0, buf.length, 0);
-        excerpt = buf.slice(0, n).toString('utf8');
-      } finally { fs.closeSync(fd); }
-    } catch { excerpt = ''; }
-  }
-  return {
+  const ev = buildEvidence(events, { turn: row.turn });
+  const wantN = Number.isInteger(opts.neighbors) ? Math.max(0, Math.min(3, opts.neighbors)) : 0;
+  const result = {
     ok: true,
-    row,
-    original: {
-      path: abs ? path.relative(root, abs) : '',
-      exists: !!abs,
-      bytes,
-      // ★ V0.9：被拒绝的候选路径（越界/软链/非文件）。空数组 = 没有可疑路径。
-      rejected,
-    },
-    excerpt,
-    excerptBytes,
-    // ★ V1.0 / P1-08：调用方要的片段被硬上限截过（true = 它要的比 65536 多，实际给 65536）
-    excerptCapped,
-    excerptTruncated: !!abs && bytes > Buffer.byteLength(excerpt, 'utf8'),
+    row: shortRow(row),
+    citation: { code: row.code, ts: row.ts, sid: row.sid, turn: row.turn, uri: 'ledger://' + row.code },
+    evidence: viewEvidence(ev, { includeReasoning: opts.includeReasoning === true, full: opts.full === true }),
   };
+  if (row.evidence) result.evidencePath = row.evidence;
+  if (wantN > 0) {
+    const mine = a.records.filter((r) => r.sid === row.sid).sort((x, y) => (x.turn || 0) - (y.turn || 0));
+    const i = mine.findIndex((r) => r.code === row.code);
+    const before = i > 0 ? mine.slice(Math.max(0, i - wantN), i).map(neighborSummary) : [];
+    const after = i >= 0 && i + 1 < mine.length ? mine.slice(i + 1, i + 1 + wantN).map(neighborSummary) : [];
+    result.neighbors = { before, after };
+  }
+  return result;
 }
 
-/**
- * 取某个会话最近 N 轮（紧凑视图，用于上下文被压缩后重新接上）。
- * @param {string} root
- * @param {{sid:string, turns?:number, offsetMinutes?:number}} q
- */
-export function getContext(root, q = {}) {
-  const sid = typeof q.sid === 'string' ? q.sid : '';
-  if (!sid) return { ok: false, reason: 'sid-required' };
-  const turns = Math.min(100, Math.max(1, Number.isInteger(q.turns) ? q.turns : 10));
+/** Health / counts. `env.sessionId` is filled by the calling tool. */
+export function summarize(root, env = {}) {
   const all = readAll(root, { repairTornTail: false });
-  if (!all || all.ok !== true) return { ok: false, reason: 'ledger-unreadable' };
-  const rows = all.records.map(toRow).filter((r) => r.sid === sid);
-  rows.sort((a, b) => ((a.turn || 0) - (b.turn || 0)));
-  const picked = rows.slice(-turns);
-  return {
-    ok: true,
-    sid,
-    rows: picked,
-    totalTurns: rows.length,
-    hasMore: rows.length > picked.length,
-    firstTurn: picked.length ? picked[0].turn : null,
-    lastTurn: picked.length ? picked[picked.length - 1].turn : null,
-  };
-}
-
-/** 极轻的健康摘要（面板顶栏用；只读）。
- *  ★ 注意：**读不全也要给数**（badLines/readErrors 照报），只在缺账时才失败——
- *    因为面板最需要显示的就是"这库有问题"，不能因为读不全就直接空白。 */
-export function summarize(root) {
-  const all = readAll(root, { repairTornTail: false });
-  if (!all) return { ledgerOk: false, reason: 'ledger-unreadable' };
-  const rows = all.records.map(toRow);
+  if (!all) return { ledgerOk: false, reason: 'ledger-unreadable', sessionId: env.sessionId || '' };
+  const rows = all.records || [];
   const sids = new Set(rows.map((r) => r.sid).filter(Boolean));
-  const days = new Set(rows.map((r) => r.code.slice(0, 8)));
+  const days = new Set(rows.map((r) => String(r.ts || '').slice(0, 10)).filter(Boolean));
+  let evidenceMissing = 0;
+  for (const r of rows) if (!r.evidence) evidenceMissing += 1;
+  let indexTurns = null; let indexError = null;
+  try {
+    const db = openIndex(root);
+    try { ensureSchema(db); indexTurns = indexTurnCount(db); } finally { db.close(); }
+  } catch (e) { indexError = e && e.message ? e.message : String(e); }
+  const st = readIngestState(root);
   return {
     ledgerOk: all.ok === true,
     rows: rows.length,
     sessions: sids.size,
     days: days.size,
-    bound: rows.filter((r) => r.bound).length,
-    unbound: rows.filter((r) => !r.bound).length,
+    evidenceMissing,
     badLines: Number(all.badLines) || 0,
     readErrors: (all.readErrors || []).length,
+    indexTurns,
+    indexStale: indexTurns !== null && indexTurns !== rows.length,
+    indexError,
+    lastRunAt: st && st.lastRunAt ? st.lastRunAt : null,
+    lastIngest: st && st.lastStat ? { newTurns: st.lastStat.newTurns, durationMs: st.lastStat.durationMs, errors: st.lastStat.errors || [] } : null,
+    sessionId: env.sessionId || '',
+    root: root || '',
   };
 }
+
+/** Read the raw events for a code (for the panel original/export route). */
+export function getEvidenceEvents(root, code) {
+  const a = allRecords(root);
+  if (!a.ok) return a;
+  const row = a.records.find((r) => String(r.code) === String(code));
+  if (!row) return { ok: false, reason: 'not-found', code };
+  return { ok: true, row, read: readEventsForRow(root, row) };
+}
+
+export const __test__ = { viewEvidence, allRecords };

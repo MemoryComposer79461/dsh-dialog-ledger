@@ -1,0 +1,40 @@
+# Changelog
+
+## 2.0.0 — 2026-12-22
+
+v2 精简重构：从“账本 + 周账 + 审计外挂”收敛为 **个人会话查账 / 记忆插件的证据检索层**。
+
+### Added
+
+- 整轮证据包：用户消息、提示词注入 / 非 user 输入（按 kind 分组计数）、Agent 文本回复、reasoning（默认不返回）、工具调用与结果、文件相关动作、错误、citation。
+- 全文检索（`ledger_search`）：SQLite FTS5 trigram + 短词 LIKE 回退；`query` / `from` / `to` / `days` / `month` / `sid` / `order` / `limit` / `cursor`；默认最近优先。
+- `ledger_turn` 的新参数：`includeReasoning`、`full`、`neighbors`。
+- `ledger_health` 返回当前调用方 `sessionId`。
+- 极简只读面板：搜索 + 证据详情 + 导出 MD + 复制引用；5 条 API（ping/search/turn/health/export）。
+- `tools/migrate-v1.mjs`：v1 root → 干净 v2 root，保留 code/seq/ts/sid，校验 attachment sha256，重建索引。
+- `test/`（10 项 node:test；`npm test` → `node --test test/*.test.mjs`）。
+
+### Changed
+
+- 证据存储为 zstd 压缩 JSONL；去掉 `assistant/message.data.stream` 重复流块；不再生成常驻 MD。
+- 搜索索引正文改为有界视图：用户全文、注入/Agent/工具预览有上限；完整证据保留在 `.jsonl.zst`。索引体积从约 112 MB 降至 46 MB（2070 轮样本）。
+- `month` 按轮次发生月过滤（v1 按会话开始月，导致跨月新轮次搜不到）。
+- `trigger` 与 `sourceKinds` 写入 ledger 行（user / plugin / schedule / agent / subagent / other）。
+- 配置从 27 键减为 4 键：`root`、`enabled`、`intervalSeconds`、`offsetMinutes`。
+- 包引擎范围为 `>=0.3.0-rc.4 <0.4.0-0`（已在 DSH 0.3.0-rc.4 实测）。
+- 版本 2.0.0。
+
+### Removed
+
+- 周账 xlsx、十列模板、封板/补记、月账、收据、目录、体检、报告、tick metrics、读日志、对账 gate、交接/清理/库外锚、旧文档/证据/交付物与旧测试套件。
+- MD 常驻落盘（仅通过 `/export` 按需渲染）。
+- v1 的 `Config` schemastery 声明（真机上解析不到，故不再声明）。
+
+### Fixed
+
+- 按月检索失效（D-4）。
+- `ledger_search` 仅匹配元数据、无内容检索。
+- `ledger_search` 结果默认取最旧 limit 条（现在默认最近优先）。
+- `ledger_health` 不返回当前 sessionId。
+- 跨月会话的 `month` 归类。
+- `npm test` 原为 `node --test test`，在 Node 24.21.0 上无法定位测试（0 通过、1 失败）；改为 `node --test test/*.test.mjs`，10/10 通过。

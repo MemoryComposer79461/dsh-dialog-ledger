@@ -1,8 +1,8 @@
 {
   "name": "dsh-dialog-ledger",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
-  "description": "DSH 插件：账实（会话账本）—— 让对话台账与逐字原文对得上；仅追加、可对账、可回滚",
+  "description": "DSH 插件：个人会话查账 / 证据检索层 —— 按内容与时间找回归一化的整轮证据（用户、提示词注入、Agent 回复、工具调用、文件动作），带可引用 code；精简、离线、只读、不调模型。",
   "main": "./index.js",
   "exports": {
     ".": "./index.js",
@@ -14,16 +14,11 @@
   "files": [
     "index.js",
     "lib",
+    "tools",
     "cordis.patch.yml",
     "README.md",
-    "VERSION.json",
-    "core-manifest.json",
-    "MANIFEST.sha256",
-    "docs",
     "locale",
-    "icon.svg",
-    "freeze",
-    "tools"
+    "icon.svg"
   ],
   "license": "Apache-2.0",
   "author": "防范于未然 (https://github.com/MemoryComposer79461)",
@@ -36,7 +31,7 @@
     "url": "https://github.com/MemoryComposer79461/dsh-dialog-ledger/issues"
   },
   "scripts": {
-    "test": "node docs/跑测试.mjs"
+    "test": "node --test test/*.test.mjs"
   },
   "dsh": {
     "bundle": {
@@ -51,11 +46,11 @@
     "dsh",
     "plugin",
     "dialog-ledger",
-    "memory",
-    "accounting"
+    "evidence",
+    "search"
   ],
   "engines": {
     "node": ">=24.9.0",
-    "dsh": ">=0.2.2-rc.2 <0.3.0"
+    "dsh": ">=0.3.0-rc.4 <0.4.0-0"
   }
 }

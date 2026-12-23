@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Zhangshi · Dialog Ledger",
-    "description": "Records every AI–human dialog turn into a local ledger (JSONL entries, verbatim originals, weekly Excel workbooks) so that the ledger and the verbatim originals reconcile. Ships 3 read-only agent tools and 7 read-only panel APIs; zero dependencies, offline, no model calls, no context injection; default ledger root is the desktop folder \"会话账本\". \"Zhangshi\" (账实) means \"ledger matches reality\" — the core test in auditing. v1.0.0 stable.",
+    "title": "Evidence Ledger",
+    "description": "Personal conversation evidence lookup: find a whole past turn by content or time — what the user said, how the agent replied, which prompt injections appeared, which tools were called, which files were touched — with a citable code. No model calls, no context injection, no memory-store writes; three read-only tools and a minimal search panel. v2.0.0.",
     "detail": "README.md"
   }
 }
