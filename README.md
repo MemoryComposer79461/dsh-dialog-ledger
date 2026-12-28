@@ -12,7 +12,7 @@
 - 轮次触发来源、时间、错误、citation。
 
 > 只保存 + 检索 + 可引用。**不调模型、不做摘要、不注入上下文、不写记忆库、不做抗篡改。**  
-> 版本 2.1.1 · 当前验证环境 DSH 0.3.0-rc.4 / 0.3.0-rc.5 · Node 24.21.0 · Windows。
+> 版本 2.1.2 · 当前验证环境 DSH 0.3.0-rc.4 / 0.3.0-rc.5 / 0.4.0-rc.1 · Node 24.21.0 / 26.15.1 · Windows。
 
 ## 安装
 
@@ -174,7 +174,7 @@ npm test             # node --test test/*.test.mjs（12 项：证据/索引/inge
 - 主动唤醒：只要走完整 turn 生命周期就会入账（靠 `turn/start` + `turn/end`），并有 `trigger`（schedule/plugin…）与 `sourceKinds`；非 user 注入在 `injections` 中保留原文。**已用素材中的 schedule/plugin/微信来源验证分类**；实际定时唤醒的端到端测试仍需真机点一个 `schedule`。
 - `user` 区只收 `source.kind === 'user'`；`wechat`、`agent-message`、`plugin:*`、`schedule` 等出现在 `injections` 分组里（带 kind）。要看“某个 kind 下的内容”就在注入区展开或搜索。
 - 不做日/周总结、不调模型、不做语义/向量检索；周账、封板、收据、目录、体检、报告、读日志、对账 gate 已删除。细节/统计按需看 `ledger_health`。
-- 仍依赖 DSH 的 zstd 帧与 session.v4 格式；格式变化时 `readTurnsFrom` 会 fail-closed 并在 `.state.json` 的 `lastStat.errors` / tick 日志报告；当前已验证 0.3.0-rc.4。
+- 仍依赖 DSH 的 zstd 帧与 session.v4 格式；格式变化时 `readTurnsFrom` 会 fail-closed 并在 `.state.json` 的 `lastStat.errors` / tick 日志报告；当前已验证 0.3.0-rc.4 与 0.4.0-rc.1。
 - 默认全量扫描会话文件（按 size+mtime 缓存 skip）。大文件增长后每次变更会重扫该文件；压测的 65 MB 单次约 73 s（其中包含为新增 2,070 轮生成证据 + 索引 + 写入）。这是目前“简单可靠”的取舍；后续可加断点续扫。
-- v1.0.0（2026-11-22）是历史初版，仅留作追溯：其 tag 指向初版提交，不含当日晚些时候的客户端注册 id 修复（`9379f86`）与 MANIFEST 重算（`18ce774`）。安装与升级请使用本版本 2.1.1。
+- v1.0.0（2026-11-22）是历史初版，仅留作追溯：其 tag 指向初版提交，不含当日晚些时候的客户端注册 id 修复（`9379f86`）与 MANIFEST 重算（`18ce774`）。安装与升级请使用本版本 2.1.2。
 - 仅本地单用户；锁为同 root 单写者；无云同步/多端合并/加密功能。

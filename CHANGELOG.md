@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.1.2 — DSH 0.4.0-rc.1 兼容（2026-12-28）
+
+### Changed
+
+- `engines.dsh` 由 `>=0.3.0-rc.4 <0.4.0-0` 放宽为 `>=0.3.0-rc.4 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0`，同时支持 DSH 0.3.x 与 0.4.x（原范围会把 0.4.0-rc.1 判为不兼容）。
+- 核对 0.4.0-rc.1：`ctx.tools.register`（`output.schema/render` + `execute(args, exec)`）、`webServer.register({kind:'exact', path, resource})`、客户端 `sidebar.panellist` / `main` / `locale`、`session.v4.jsonl.zstd`（zstd 多帧、`SESSION_FORMAT_VERSION=4` 及所消费事件字段）均保持兼容，代码无需修改。
+
+### Verified
+
+- 0.4.0-rc.1 / Windows 实机：插件行 active；3 个工具（`ledger_search` / `ledger_turn` / `ledger_health`）注册并可调用，`ledger_health` 返回 `ledgerOk:true`、6 行 / 4 会话 / 0 errors，且已对 0.4.0-rc.1 的实际会话日志完成首轮 ingest；6 条 webServer 路由已注册（匿名 401，未知路由 404）；`sidebar.panellist` 出现 `id=dialog-ledger`（active）。
+- `node --test test/`：12/12 通过（Node v26.15.1）。
+
 ## 2.1.1 — 检索栏宽度微调（2026-12-23）
 
 ### Changed
